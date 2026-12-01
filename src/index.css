@@ -1,0 +1,86 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+html,body,#root{height:100%;margin:0}
+body{background:#e9e1d0;font-family:Nunito,system-ui,sans-serif;color:#502D55;-webkit-tap-highlight-color:transparent}
+button{font-family:Poppins,system-ui,sans-serif}
+input,textarea,select{font-family:inherit}
+.leaflet-container{font-family:Nunito,sans-serif}
+.no-select{user-select:none;-webkit-user-select:none;touch-action:none}
+@keyframes pulseRing{0%{transform:scale(.8);opacity:.7}100%{transform:scale(2.2);opacity:0}}
+.pulse{animation:pulseRing 2s ease-out infinite}
+@keyframes sheetUp{from{transform:translateY(100%)}to{transform:translateY(0)}}
+.sheet{animation:sheetUp .25s ease-out}
+@keyframes ring{0%,100%{transform:rotate(-8deg)}50%{transform:rotate(8deg)}}
+.ringing{animation:ring .4s ease-in-out infinite}
+:focus-visible{outline:2px solid #935073;outline-offset:2px}
+.no-scrollbar{scrollbar-width:none}.no-scrollbar::-webkit-scrollbar{display:none}
+/* motion + 3D */
+.screen-in{animation:screenIn .5s cubic-bezier(.2,.8,.2,1) both}
+@keyframes screenIn{from{opacity:0;transform:perspective(900px) translateX(26px) rotateY(-9deg) scale(.98)}to{opacity:1;transform:none}}
+.float{animation:float 4s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-7px)}}
+.ripple{animation:ripple 2.4s ease-out infinite}
+@keyframes ripple{0%{transform:scale(.95);opacity:.6}100%{transform:scale(1.4);opacity:0}}
+.pop{animation:pop .6s cubic-bezier(.2,1.4,.4,1) both}
+@keyframes pop{0%{transform:scale(.3);opacity:0}100%{transform:scale(1);opacity:1}}
+.rise{animation:rise .55s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 80ms)}
+@keyframes rise{from{opacity:0;transform:perspective(600px) translateY(18px) rotateX(-14deg)}to{opacity:1;transform:none}}
+.drift{animation:drift 9s ease-in-out infinite alternate}
+@keyframes drift{from{transform:translate(0,0) scale(1)}to{transform:translate(-18px,14px) scale(1.08)}}
+.hint{animation:hint 1.6s ease-in-out infinite}
+@keyframes hint{0%,100%{box-shadow:0 0 0 0 rgba(147,80,115,.6)}60%{box-shadow:0 0 0 12px rgba(147,80,115,0)}}
+.tab-on{animation:tabon .45s cubic-bezier(.2,1.5,.4,1)}
+@keyframes tabon{0%{transform:scale(.8)}100%{transform:scale(1)}}
+.lift{transition:transform .2s ease,box-shadow .2s ease,background-color .2s ease,color .2s ease,border-color .2s ease}
+.lift:active{transform:translateY(1px) scale(.97)}
+.tap-mauve{transition:background-color .2s ease,color .2s ease,border-color .2s ease,transform .2s ease,box-shadow .2s ease}
+.tap-mauve:active{background:#935073!important;color:#fff!important;border-color:#935073!important}
+.tap-mauve:active *{color:#fff!important}
+@media (hover:hover){
+  .tap-mauve:hover{background:#935073!important;color:#fff!important;border-color:#935073!important}
+  .tap-mauve:hover *{color:#fff!important}
+  .lift:hover{transform:translateY(-3px) perspective(500px) rotateX(4deg);box-shadow:0 14px 22px rgba(80,45,85,.2)}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.twinkle{animation:twinkle var(--d,3s) ease-in-out infinite}
+@keyframes twinkle{0%,100%{opacity:.35;transform:scale(.7) rotate(0)}50%{opacity:1;transform:scale(1.2) rotate(30deg)}}
+.fly{animation:fly var(--t,12s) ease-in-out infinite alternate}
+@keyframes fly{from{transform:translate(0,0)}to{transform:translate(16px,-26px)}}
+
+/* smooth, consistent motion */
+html{scroll-behavior:smooth}
+button,a,input,select,textarea,[role=checkbox],[role=radio]{transition:background-color .28s cubic-bezier(.4,0,.2,1),color .28s cubic-bezier(.4,0,.2,1),border-color .28s cubic-bezier(.4,0,.2,1),box-shadow .28s cubic-bezier(.4,0,.2,1),transform .28s cubic-bezier(.34,1.3,.5,1),opacity .28s ease}
+button:not(:disabled):active{transform:scale(.96)}
+input:focus,textarea:focus,select:focus{outline:none;border-color:#935073;box-shadow:0 0 0 4px rgba(147,80,115,.18)}
+@keyframes fade-up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.screen-in{animation-duration:.5s;animation-timing-function:cubic-bezier(.22,1,.36,1)}
+.shadow-card{transition:box-shadow .3s ease,transform .3s cubic-bezier(.22,1,.36,1)}
+
+.leaflet-container{background:#F8F4E9!important}
+
+/* touch targets: at least 48 x 48 */
+button,[role=checkbox],[role=radio]{min-height:48px;min-width:48px}
+.t-small{min-height:40px!important;min-width:40px!important}
+
+/* warm, app-coloured street map */
+.leaflet-tile-pane{filter:sepia(.4) saturate(.8) hue-rotate(-12deg) brightness(1.03)}
+.leaflet-control-zoom{display:none}
+
+/* ---- Urdu: right-to-left layout and an Urdu-capable font ---- */
+html[lang='ur'] body, html[lang='ur'] button, html[lang='ur'] input, html[lang='ur'] textarea, html[lang='ur'] h1, html[lang='ur'] h2, html[lang='ur'] h3, html[lang='ur'] p, html[lang='ur'] span, html[lang='ur'] label, html[lang='ur'] div {
+  font-family: 'Noto Sans Arabic', 'Noto Naskh Arabic', 'Jameel Noori Nastaleeq', Tahoma, sans-serif !important; letter-spacing: 0 !important;
+}
+html[lang='ur'] body { line-height: 1.7; }
+html[dir='rtl'] .leaflet-container { direction: ltr; }
+html[dir='rtl'] button[aria-label='Back'] svg, html[dir='rtl'] .flip-rtl { transform: scaleX(-1); }
+html[dir='rtl'] input[type='tel'], html[dir='rtl'] input[inputmode='numeric'] { direction: ltr; text-align: right; }
+html[dir='rtl'] [role='switch'][aria-checked='true'] > span { transform: translateX(-1.25rem) !important; }
+html[lang='ur'] .hero-h { font-size: 27px; line-height: 1.6; }
+
+/* ---- Home hero illustration (Safe City Lifestyle) ---- */
+.hero-art { mix-blend-mode: multiply; -webkit-mask-image: linear-gradient(to right, transparent 0, #000 30%); mask-image: linear-gradient(to right, transparent 0, #000 30%); }
+.hz-f1 { animation: hz-fi .9s .1s both ease-out; } .hz-f2 { animation: hz-fi .9s .35s both ease-out; } .hz-f3 { animation: hz-fi .9s .55s both ease-out; }
+@keyframes hz-fi { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .hz-f1, .hz-f2, .hz-f3 { animation: none !important; } }
+html[dir='rtl'] .hero-art { transform: scaleX(-1); right: auto; left: 0; }

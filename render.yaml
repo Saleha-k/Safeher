@@ -1,0 +1,15 @@
+# One-click HTTPS hosting on Render (https://render.com): New > Blueprint > pick this repo.
+# The single service builds the web app and serves it together with the API, so location (which needs HTTPS) works on phones.
+services:
+  - type: web
+    name: safeher
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: DEV_OTP        # no SMS provider is connected, so show the OTP on screen (set to 0 once real SMS is added)
+        value: "1"
+      # Free plan: the database file lives inside the service and resets when it restarts (run the seed again before a demo).
+      # With a paid persistent disk, add:  DB_FILE=/var/data/safeher.db
