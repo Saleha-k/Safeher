@@ -1,7 +1,7 @@
 export {}
 // End-to-end API test: `npm run test:api` (uses a temporary in-memory database)
 process.env.DB_FILE = ':memory:'; process.env.NO_LISTEN = '1'; process.env.OTP_COOLDOWN_MS = '1000'
-const { app } = await import('./index')
+const { app, sweepOverdue, expireLive, SWEEP_MARGIN_MS } = await import('./index')
 const srv = app.listen(0); const base = `http://localhost:${(srv.address() as { port: number }).port}/api`
 let fails = 0
 const check = (name: string, ok: boolean, extra?: unknown) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`); if (!ok) { fails++; if (extra !== undefined) console.log('      ', extra) } }
@@ -76,6 +76,49 @@ check('SOS alert logged with recipients', (await call('POST', '/alerts', { kind:
 const al = await call('GET', '/alerts', undefined, tokA)
 check('alert history lists recipients', al.body.alerts.length === 1 && al.body.alerts[0].recipients.length === 2)
 check('B sees no alerts of A', (await call('GET', '/alerts', undefined, tokB)).body.alerts.length === 0)
+
+
+// --- server-side missed check-in (app closed) ---
+await call('PUT', '/settings', { countdown: 5, holdMs: 2000, shareOnSos: true, vibrate: true, grace: 5, message: 'Help', fakeName: 'Mum', fakeDelay: 0 }, tokA)
+const t0 = Date.now()
+const jOver = await call('POST', '/journeys', { label: 'Late', startedAt: t0 - 3600000, deadline: t0 - 1800000 }, tokA)   // 30 min overdue, grace 5
+const jFresh = await call('POST', '/journeys', { label: 'Fresh', startedAt: t0, deadline: t0 + 3600000 }, tokA)
+const jCancel = await call('POST', '/journeys', { label: 'Cancelled', startedAt: t0 - 3600000, deadline: t0 - 1800000 }, tokA)
+await call('PATCH', `/journeys/${jCancel.body.id}`, { outcome: 'cancelled' }, tokA)
+const before = (await call('GET', '/alerts', undefined, tokA)).body.alerts.length
+check('sweep raises one alert, only for the overdue open journey', sweepOverdue() === 1 && (await call('GET', '/alerts', undefined, tokA)).body.alerts.length === before + 1)
+const mAlert = (await call('GET', '/alerts', undefined, tokA)).body.alerts[0]
+check('missed alert recorded with recipients', mAlert.kind === 'missed_checkin' && mAlert.recipients.length === 2)
+check('sweep is not repeated', sweepOverdue() === 0)
+check('app posting the same missed alert is a duplicate', (await call('POST', '/alerts', { kind: 'missed_checkin', journeyId: Number(jOver.body.id), message: 'Help' }, tokA)).status === 200)
+const jStr = await call('POST', '/journeys', { label: 'String id', startedAt: t0 - 3600000, deadline: t0 - 1800000 }, tokA)
+check('missed alert accepts the journey id as text (what the app has)', (await call('POST', '/alerts', { kind: 'missed_checkin', journeyId: String(jStr.body.id), message: 'Help' }, tokA)).status === 201)
+const jApp = await call('POST', '/journeys', { label: 'App fires first', startedAt: t0 - 3600000, deadline: t0 - 1800000 }, tokA)
+check('app raising it first closes the journey, so the sweep skips it', (await call('POST', '/alerts', { kind: 'missed_checkin', journeyId: Number(jApp.body.id), message: 'Help' }, tokA)).status === 201 && sweepOverdue() === 0)
+check('a journey inside deadline + grace + margin is left alone', sweepOverdue(t0 + 3600000 + 5 * 60000) === 0 && sweepOverdue(t0 + 3600000 + 5 * 60000 + SWEEP_MARGIN_MS + 1) === 1)
+
+
+// --- live location sharing ---
+check('live: update without a share is refused', (await call('POST', '/live/update', { lat: 31.5, lng: 74.3 }, tokA)).status === 404)
+const ls = await call('POST', '/live/start', {}, tokA)
+check('live: start returns a token', ls.status === 200 && /^[a-f0-9]{36}$/.test(ls.body.token))
+check('live: starting again reuses the same link', (await call('POST', '/live/start', {}, tokA)).body.token === ls.body.token)
+const lv0 = await call('GET', `/live/${ls.body.token}`)
+check('live: link works without login, no position yet', lv0.status === 200 && lv0.body.active === true && lv0.body.last === null)
+check('live: bad position refused', (await call('POST', '/live/update', { lat: 120, lng: 74.3 }, tokA)).status === 400)
+await call('POST', '/live/update', { lat: 31.5204, lng: 74.3587, acc: 12 }, tokA)
+await call('POST', '/live/update', { lat: 31.5210, lng: 74.3590, acc: 9 }, tokA)
+const lv1 = await call('GET', `/live/${ls.body.token}`)
+check('live: viewer sees the latest position and a trail', lv1.body.last.lat === 31.521 && lv1.body.trail.length === 2)
+check('live: viewer sees first name only, no phone', typeof lv1.body.name === 'string' && !lv1.body.name.includes(' ') && !JSON.stringify(lv1.body).includes('+92'))
+check('live: unknown token is 404', (await call('GET', '/live/' + 'a'.repeat(36))).status === 404 && (await call('GET', '/live/nonsense')).status === 404)
+check('live: user B cannot move A\'s share', (await call('POST', '/live/update', { lat: 1, lng: 1 }, tokB)).status === 404)
+await call('POST', '/live/stop', {}, tokA)
+const lv2 = await call('GET', `/live/${ls.body.token}`)
+check('live: stop ends the link and erases positions', lv2.body.active === false && lv2.body.last === null)
+const ls2 = await call('POST', '/live/start', {}, tokA)
+check('live: a new share gets a new link', ls2.body.token !== ls.body.token)
+check('live: shares expire after 8 hours', expireLive(Date.now() + 9 * 3600000) === 1 && (await call('GET', `/live/${ls2.body.token}`)).body.active === false)
 
 // --- logout / delete account ---
 await call('POST', '/auth/logout', undefined, tokB)

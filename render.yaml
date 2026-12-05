@@ -1,15 +1,18 @@
-# One-click HTTPS hosting on Render (https://render.com): New > Blueprint > pick this repo.
-# The single service builds the web app and serves it together with the API, so location (which needs HTTPS) works on phones.
+# Backend (API + database) on Render: https://render.com  ->  New > Blueprint > pick this repo.
+# The front end is hosted separately on Vercel (see vercel.json and README).
 services:
   - type: web
-    name: safeher
+    name: safeher-api
     runtime: node
     plan: free
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
+      - key: NODE_VERSION
+        value: "22"
       - key: DEV_OTP        # no SMS provider is connected, so show the OTP on screen (set to 0 once real SMS is added)
         value: "1"
+      - key: CORS_ORIGIN    # your Vercel address, e.g. https://safeher.vercel.app  (fill in after the first Vercel deploy)
+        value: "*"
       # Free plan: the database file lives inside the service and resets when it restarts (run the seed again before a demo).
-      # With a paid persistent disk, add:  DB_FILE=/var/data/safeher.db

@@ -85,3 +85,30 @@ Data (account, contacts, settings, check-ins, home location, ratings, alert hist
 
 - SOS alerts and live location sharing are logged to the database but no real SMS or push is sent yet.
 - Map search uses OpenStreetMap's free Nominatim service (light use only).
+
+## Split hosting: back end on Render, front end on Vercel
+
+1. **Back end (Render)**: New > Blueprint > pick this repo (uses `render.yaml`, service `safeher-api`). When it is live, copy its address, e.g. `https://safeher-api.onrender.com`, and check `https://safeher-api.onrender.com/api/health` shows `{"ok":true...}`.
+2. **Front end (Vercel)**: Add New > Project > import the same repo. Framework Vite (detected from `vercel.json`). Under Environment Variables add `VITE_API_URL` = the Render address, with no slash at the end. Deploy.
+3. **Lock the API to your site (optional)**: in Render > Environment, set `CORS_ORIGIN` to your Vercel address, e.g. `https://safeher.vercel.app`, then redeploy.
+4. Change `VITE_API_URL` later and you must redeploy on Vercel (it is baked in at build time).
+
+## Added for Phase 3 completeness
+- **Missed Arrival Alert** screen (screen 8) when a check-in is missed.
+- **Sharing saved** confirmation screen (screen 11) after Confirm Sharing.
+- **Quick durations** (15 min, 30 min, 1 hour, 2 hours) on the Check-In time screen.
+- **Map key** on the Safety Map (green safer, amber mixed, red caution; pin number is the average rating).
+- **Server backstop**: the API raises the missed check-in alert itself if the app is closed (checks every 30 s, 1 minute after deadline + grace). Cancelling a check-in now also tells the server.
+
+## Live location sharing (the core of Phase 3, task T3)
+1. Trusted Circle, then Continue, then **Confirm Sharing**. The phone starts sending its position to the server (every 8 seconds when it moves, every 20 when still).
+2. The **Sharing saved** screen gives each contact a **WhatsApp** and **SMS** button with their private link, plus **Copy link** / **Share…**.
+3. The contact opens the link (`https://<your-site>/?live=TOKEN`). No login: they see only your first name and a live map with your recent trail, and "Live · updated N s ago".
+4. **Stop sharing** ends the link at once and deletes the stored positions. A link also dies after 8 hours, on logout, and when the account is deleted.
+5. An **SOS** (or a missed check-in while sharing) puts the same link in the alert message.
+API: `POST /api/live/start|update|stop` (logged in), `GET /api/live/:token` (public). Needs the server: in the offline demo only the on-screen status works.
+On free hosting: the first load after Render sleeps takes about a minute, and positions are lost when Render restarts.
+
+## No C++ tools needed
+The database uses Node's built-in SQLite (`node:sqlite`), so `npm install` has nothing to compile (no Visual Studio, no Python). You need **Node 22.13 or newer** (Node 24 is fine). Check with `node -v`. You will see one harmless "SQLite is an experimental feature" warning in the console.
+Quick start on Windows: `npm install`, then `npm run seed`, then `npm run dev` (app on http://localhost:5173).

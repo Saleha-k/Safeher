@@ -1,6 +1,6 @@
 import { HeroArt } from './HeroArt'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { avgOf, DEFAULT_CENTER, dayWord, fmtClock, nextOccurrence, useApp, useNow } from './store'
+import { avgOf, DEFAULT_CENTER, dayWord, fmtClock, liveUrl, nextOccurrence, useApp, useNow } from './store'
 import { searchGazetteer } from './places'
 import { BottomNav, Button, Card, ContactForm, Header, HoldSos, Icon, IconName, Radio, Ring, Sheet, Switch, Wheel, fmt, pickContacts } from './ui'
 import { MapView } from './map'
@@ -204,8 +204,11 @@ export function SafetyMap() {
                           </div>
           )}
           {!hasResults && (
-            <div className="flex gap-2 mt-2">
+            <div className="mt-2 flex flex-col items-start gap-2">
+            <div className="flex gap-2">
               {(['all', 'safe', 'caution'] as const).map(f => <button key={f} onClick={() => setFilter(f)} className={'t-small px-4 rounded-full text-sm font-medium border shadow-card ' + (filter === f ? 'bg-plum text-white border-plum' : 'bg-white border-mauve/20')}>{f === 'all' ? 'All' : f === 'safe' ? 'Safer spots' : 'Use caution'}</button>)}
+            </div>
+            <div className="bg-white/95 rounded-full border border-mauve/20 shadow-card px-3 py-1.5 text-xs flex items-center gap-2.5 whitespace-nowrap" aria-label="Map key">{[['#6E8F6A', 'Safer'], ['#C9923B', 'Mixed'], ['#B5483F', 'Caution']].map(([c, l]) => <span key={l} className="flex items-center gap-1"><span className="w-3 h-3 rounded-full" style={{ background: c }} />{l}</span>)}<span className="text-mauve">Pin number = rating</span></div>
             </div>
           )}
         </div>
@@ -257,19 +260,45 @@ export function TrustedCircle() {
   )
 }
 
+
+/* ---------- Live location: send the private link, show whether it is working ---------- */
+function liveText(name: string, token: string) { return `${name || 'I'} ${name ? 'is' : 'am'} sharing a live location with you on SafeHer. Follow it here: ${liveUrl(token)}` }
+function LiveSend({ phone }: { phone: string }) {
+  const { liveToken, account } = useApp()
+  if (!liveToken) return null
+  const text = encodeURIComponent(liveText(account?.name?.split(' ')[0] ?? '', liveToken)), digits = phone.replace(/\D/g, '')
+  const cls = 't-small h-9 px-4 rounded-full text-sm font-semibold border border-mauve/30 bg-white text-plum hover:bg-peach/70 grid place-items-center'
+  return <div className="flex gap-2 mt-2"><a className={cls} href={`https://wa.me/${digits}?text=${text}`} target="_blank" rel="noopener noreferrer">WhatsApp</a><a className={cls} href={`sms:${phone.replace(/\s/g, '')}?&body=${text}`}>SMS</a></div>
+}
+function LiveStatus() {
+  const { server, liveToken, liveStatus, account, setToast } = useApp()
+  if (!server) return <Card className="p-3 text-xs text-mauve text-left">Live sharing needs the SafeHer server. In this offline demo only the on-screen status works.</Card>
+  if (!liveToken) return <Card className="p-3 text-xs text-mauve text-left">Creating your private link…</Card>
+  const msg = liveStatus === 'blocked' ? 'Location is blocked for this site, so your contacts cannot see you move. Allow location and try again.' : liveStatus === 'ok' ? 'Your location is being sent live. Keep this page open.' : 'Waiting for your phone’s location…'
+  const copy = () => { try { void navigator.clipboard.writeText(liveText(account?.name?.split(' ')[0] ?? '', liveToken)).then(() => setToast('Link copied'), () => setToast('Couldn’t copy the link')) } catch { setToast('Couldn’t copy the link') } }
+  const share = typeof navigator.share === 'function' ? () => { void navigator.share({ text: liveText(account?.name?.split(' ')[0] ?? '', liveToken) }).catch(() => undefined) } : null
+  return (
+    <Card className={`p-3 text-xs text-left ${liveStatus === 'blocked' ? 'text-[#B5483F]' : 'text-mauve'}`}>
+      {msg}
+      <div className="flex gap-2 mt-2"><button onClick={copy} className="t-small h-9 px-4 rounded-full text-sm font-semibold border border-mauve/30 bg-white text-plum hover:bg-peach/70">Copy link</button>{share && <button onClick={share} className="t-small h-9 px-4 rounded-full text-sm font-semibold border border-mauve/30 bg-white text-plum hover:bg-peach/70">Share…</button>}</div>
+    </Card>
+  )
+}
+
 export function SharingDetails() {
-  const { selected, sharing, setSharing, go, setToast } = useApp()
+  const { selected, sharing, confirmSharing, stopSharing, go, setToast } = useApp()
   return (
     <Frame>
       <Header title="Sharing details" back="share" />
       <p className="text-sm text-mauve text-center px-8 mt-1">Review who will see your live location.</p>
       <div className="px-6 mt-4 flex flex-col gap-3">
-        {selected.map(c => <Card key={c.id} className="h-16 px-4 flex items-center gap-3"><span className="w-10 h-10 rounded-full bg-plum text-white grid place-items-center font-semibold">{c.name[0]?.toUpperCase()}</span><span className="flex-1"><span className="block font-semibold">{c.name}</span><span className="text-sm text-mauve">{c.relation}</span></span><Icon name="check" className="text-sage" /></Card>)}
+        {selected.map(c => <Card key={c.id} className="px-4 py-3"><div className="flex items-center gap-3"><span className="w-10 h-10 rounded-full bg-plum text-white grid place-items-center font-semibold">{c.name[0]?.toUpperCase()}</span><span className="flex-1"><span className="block font-semibold">{c.name}</span><span className="text-sm text-mauve">{c.relation}</span></span><Icon name="check" className="text-sage" /></div>{sharing.active && <LiveSend phone={c.phone} />}</Card>)}
         {selected.length === 0 && <Card className="p-4 text-sm text-mauve text-center">Nobody selected.</Card>}
       </div>
       <div className="mt-auto px-6 mb-4 flex flex-col gap-3">
-        {sharing.active && <Button variant="danger" arrow={false} onClick={() => { setSharing({ active: false, ids: [] }); setToast('Stopped sharing'); go('home') }}>Stop sharing</Button>}
-        <Button disabled={selected.length === 0} onClick={() => { setSharing({ active: true, ids: selected.map(c => c.id) }); setToast(`Sharing with ${selected.length}`); go('home') }}>Confirm Sharing</Button>
+        {sharing.active && <LiveStatus />}
+        {sharing.active && <Button variant="danger" arrow={false} onClick={() => { stopSharing(); setToast('Stopped sharing'); go('home') }}>Stop sharing</Button>}
+        <Button disabled={selected.length === 0} onClick={() => { void confirmSharing(selected.map(c => c.id)); go('saved') }}>Confirm Sharing</Button>
       </div>
     </Frame>
   )
@@ -313,6 +342,7 @@ export function Duration() {
   const h24 = ((hIdx + 1) % 12) + (ap ? 12 : 0)
   const deadline = nextOccurrence(h24, mIdx, days, now)
   const inOneMin = () => { const d = new Date(Date.now() + 70000); setH((d.getHours() % 12 || 12) - 1); setM(d.getMinutes()); setAp(d.getHours() >= 12 ? 1 : 0); setDays([]) }
+  const setIn = (min: number) => { const d = new Date(Date.now() + min * 60000); setH((d.getHours() % 12 || 12) - 1); setM(d.getMinutes()); setAp(d.getHours() >= 12 ? 1 : 0); setDays([]) }
   const start = () => {
     const t = nextOccurrence(h24, mIdx, days)
     if (saveIt && !schedules.some(s => s.h === h24 && s.m === mIdx && s.label === label.trim() && s.days.join() === days.join())) setSchedules(s => [...s, { id: 'k' + Date.now(), label: label.trim(), h: h24, m: mIdx, days }])
@@ -321,6 +351,8 @@ export function Duration() {
   return (
     <Frame>
       <Header title="Check in by" back="checkin" />
+      <div className="px-6 mt-2"><div className="text-sm text-mauve mb-1.5">How long will you be?</div>
+        <div className="flex gap-1.5" role="group" aria-label="Quick durations">{[[15, '15 min'], [30, '30 min'], [60, '1 hour'], [120, '2 hours']].map(([m, l]) => <button key={m} onClick={() => setIn(m as number)} className="t-small flex-1 h-10 rounded-full text-sm font-semibold border bg-white border-mauve/30 text-plum hover:bg-peach/70">{l}</button>)}</div></div>
       <div className="relative mx-6 mt-3 rounded-[22px] bg-white/40 border border-mauve/10 shadow-card py-2 flex justify-center items-center gap-1">
         <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-11 rounded-xl bg-peach/60 pointer-events-none" aria-hidden="true" />
         <div className="relative flex items-center"><Wheel items={HOURS} index={hIdx} onChange={setH} label="Hour" width="w-20" /><span className="text-3xl font-semibold -mt-1">:</span><Wheel items={MINS} index={mIdx} onChange={setM} label="Minute" width="w-20" /><Wheel items={['AM', 'PM']} index={ap} onChange={setAp} label="AM or PM" width="w-20" /></div>
@@ -339,7 +371,7 @@ export function Duration() {
 }
 
 export function JourneyScreen() {
-  const { journey, go, endJourney, fireAlert, selected, settings, setJourney } = useApp()
+  const { journey, go, endJourney, fireAlert, selected, settings, closeJourney } = useApp()
   const now = useNow(!!journey, 250)
   if (!journey) { return <Frame><Header title="Journey" /><div className="p-8 text-center text-sm text-mauve">No journey in progress.<div className="mt-4"><Button onClick={() => go('checkin')}>Start one</Button></div></div></Frame> }
   const left = journey.deadline - now, over = left <= 0
@@ -353,8 +385,8 @@ export function JourneyScreen() {
       <p className="text-center text-sm text-mauve mt-3 px-8">{over ? `Are you safe? Your circle is alerted in ${fmt(graceLeft)} unless you confirm.` : `Sharing with ${selected.map(c => c.name).join(', ')}`}</p>
       <div className="mt-auto px-6 mb-4 flex flex-col gap-3">
         <Button variant="secondary" arrow={false} onClick={() => go('extend')}>Extend Timer</Button>
-        <button onClick={() => { setJourney(null); go('checkin') }} className="text-sm text-mauve underline">Cancel this check-in</button>
-        {over && <Button variant="danger" arrow={false} onClick={() => { setJourney(null); fireAlert() }}>Alert my circle now</Button>}
+        <button onClick={() => { closeJourney('cancelled'); go('checkin') }} className="text-sm text-mauve underline">Cancel this check-in</button>
+        {over && <Button variant="danger" arrow={false} onClick={() => { closeJourney('cancelled'); fireAlert() }}>Alert my circle now</Button>}
         <Button onClick={endJourney}>I Have Arrived Safely</Button>
       </div>
     </Frame>
@@ -384,6 +416,40 @@ export function Arrived() {
         <p className="text-sm text-mauve mt-2">Glad you made it. Your Trusted Circle has been told you&apos;re safe.</p>
       </div>
       <div className="px-6 mb-4 flex flex-col gap-3"><Button variant="secondary" arrow={false} onClick={() => setToast('Arrival confirmed')}>Confirm Arrival</Button><Button onClick={() => go('home')}>Back to Home</Button></div>
+    </Frame>
+  )
+}
+
+export function MissedArrival() {
+  const { go, missed, sentTo, settings } = useApp()
+  return (
+    <Frame>
+      <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
+        <div className="pop w-24 h-24 rounded-full bg-[#B5483F] text-white grid place-items-center shadow-card"><Icon name="bell" size={48} /></div>
+        <h1 className="font-display text-3xl mt-6">Missed arrival alert</h1>
+        <p className="text-sm text-mauve mt-2">{missed ? <>You did not check in by <b className="text-plum">{fmtClock(missed.deadline)}</b>{missed.label ? ` (${missed.label})` : ''} and the {settings.grace}-minute grace period ended.</> : 'You did not check in on time.'}</p>
+        <Card className="mt-6 p-4 text-sm w-full text-left"><span className="text-mauve">Your Trusted Circle was alerted</span><div className="font-semibold mt-0.5">{sentTo.join(', ') || 'No contacts were selected.'}</div></Card>
+        <Card className="mt-3 p-4 text-sm w-full text-left">If you are safe, tell them now. If you are in danger, call <b>15</b> (Police) or <b>1122</b> (Rescue).</Card>
+        <p className="text-xs text-mauve mt-3">Prototype: alerts are simulated and no real messages are sent.</p>
+      </div>
+      <div className="px-6 mb-4 flex flex-col gap-3"><Button variant="secondary" arrow={false} onClick={() => go('checkin')}>Start a new check-in</Button><Button onClick={() => go('home')}>I&apos;m Safe, Back to Home</Button></div>
+    </Frame>
+  )
+}
+
+export function SharingSaved() {
+  const { go, selected } = useApp()
+  return (
+    <Frame>
+      <div className="flex-1 overflow-y-auto flex flex-col items-center px-6 pt-8 pb-3 text-center">
+        <div className="pop w-20 h-20 rounded-full bg-[#4B7048] text-white grid place-items-center shadow-card shrink-0"><Icon name="check" size={44} /></div>
+        <h1 className="font-display text-3xl mt-4">Sharing saved</h1>
+        <p className="text-sm text-mauve mt-1">Send each person your private link. Only they can follow your live location.</p>
+        <div className="mt-3 w-full flex flex-col gap-2">{selected.map(c => <Card key={c.id} className="px-4 py-3 text-left"><div className="flex items-center gap-3"><span className="w-9 h-9 rounded-full bg-plum text-white grid place-items-center font-semibold">{c.name[0]?.toUpperCase()}</span><span className="font-semibold truncate">{c.name}</span></div><LiveSend phone={c.phone} /></Card>)}</div>
+        <div className="mt-3 w-full"><LiveStatus /></div>
+        <p className="text-xs text-mauve mt-3">You can stop sharing any time from Sharing details.</p>
+      </div>
+      <div className="px-6 mb-4 flex flex-col gap-3"><Button variant="secondary" arrow={false} onClick={() => go('sharing')}>Review sharing</Button><Button onClick={() => go('home')}>Back to Home</Button></div>
     </Frame>
   )
 }

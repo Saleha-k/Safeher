@@ -73,7 +73,9 @@ function newSession(userId: number) {
 
 // ---------- app ----------
 const app = express()
-app.use(cors())
+// CORS_ORIGIN = the web address of the front end (e.g. https://safeher.vercel.app). Several can be given, separated by commas. Empty = allow any site.
+const ORIGINS = (process.env.CORS_ORIGIN ?? '').split(',').map(x => x.trim().replace(/\/$/, '')).filter(Boolean)
+app.use(cors(ORIGINS.length && !ORIGINS.includes('*') ? { origin: ORIGINS } : undefined))
 app.use(express.json({ limit: '100kb' }))
 const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => { try { Promise.resolve(fn(req, res)).catch(next) } catch (e) { next(e) } }
 
@@ -122,7 +124,7 @@ app.post('/api/auth/verify', wrap((req, res) => {
   if (purpose === 'signup') db.prepare('UPDATE users SET phone_verified = 1 WHERE id = ?').run(u.id)
   res.json({ token: newSession(u.id) })
 }))
-app.post('/api/auth/logout', auth, wrap((req, res) => { db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha((req as Authed).token)); res.json({ ok: true }) }))
+app.post('/api/auth/logout', auth, wrap((req, res) => { endLive(uid(req)); db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha((req as Authed).token)); res.json({ ok: true }) }))
 
 // ----- profile (one call returns everything the app needs on start-up) -----
 const settingsOut = (s: Record<string, number | string>) => ({ countdown: s.countdown, holdMs: s.hold_ms, shareOnSos: !!s.share_on_sos, vibrate: !!s.vibrate, grace: s.grace, message: s.message, fakeName: s.fake_name, fakeDelay: s.fake_delay })
@@ -172,7 +174,7 @@ app.put('/api/settings', auth, wrap((req, res) => {
   const b = req.body, pick = (v: unknown, ok: number[], n: string) => { if (typeof v !== 'number' || !ok.includes(v)) throw bad(`${n} is invalid`); return v }
   db.prepare('UPDATE settings SET countdown=?, hold_ms=?, share_on_sos=?, vibrate=?, grace=?, message=?, fake_name=?, fake_delay=? WHERE user_id=?').run(
     pick(b.countdown, [3, 5, 10], 'Countdown'), pick(b.holdMs, [1000, 2000, 3000], 'Hold time'), b.shareOnSos ? 1 : 0, b.vibrate ? 1 : 0, num(b.grace, 'Grace period', 1, 60),
-    str(b.message, 'Message', 1, 160), typeof b.fakeName === 'string' ? b.fakeName.trim().slice(0, 30) || 'Mum' : 'Mum', pick(b.fakeDelay, [0, 10, 30], 'Fake call delay'), uid(req))
+    str(b.message, 'Message', 1, 400), typeof b.fakeName === 'string' ? b.fakeName.trim().slice(0, 30) || 'Mum' : 'Mum', pick(b.fakeDelay, [0, 10, 30], 'Fake call delay'), uid(req))
   res.json({ ok: true })
 }))
 
@@ -226,18 +228,89 @@ app.patch('/api/journeys/:id', auth, wrap((req, res) => {
   const outcome = ['arrived', 'missed', 'cancelled'].includes(req.body.outcome) ? req.body.outcome : (() => { throw bad('Invalid outcome') })()
   db.prepare('UPDATE journeys SET outcome = ?, ended_at = ? WHERE id = ? AND user_id = ?').run(outcome, now(), req.params.id, uid(req)); res.json({ ok: true })
 }))
+// Record an alert and copy the selected contacts as its recipients. A missed check-in also closes its journey
+// as 'missed' in the same step, so the app and the server's overdue check can never raise it twice.
+function raiseAlert(userId: number, kind: 'sos' | 'missed_checkin', message: string, lat: number | null, lng: number | null, journeyId?: number | null): number | null {
+  return db.transaction(() => {
+    if (kind === 'missed_checkin' && journeyId != null) {
+      const j = db.prepare('SELECT outcome FROM journeys WHERE id = ? AND user_id = ?').get(journeyId, userId) as { outcome: string | null } | undefined
+      if (j && j.outcome === 'missed') return null // already raised
+      if (j) db.prepare("UPDATE journeys SET outcome = 'missed', ended_at = ? WHERE id = ? AND user_id = ?").run(now(), journeyId, userId)
+    }
+    const aid = db.prepare('INSERT INTO alerts (user_id, kind, message, lat, lng, created_at) VALUES (?,?,?,?,?,?)').run(userId, kind, message, lat, lng, now()).lastInsertRowid
+    const sel = db.prepare('SELECT name, phone FROM contacts WHERE user_id = ? AND selected = 1').all(userId) as { name: string; phone: string }[]
+    sel.forEach(c => db.prepare('INSERT OR IGNORE INTO alert_recipients (alert_id, contact_name, contact_phone) VALUES (?,?,?)').run(aid, c.name, c.phone))
+    // TODO(production): send the real SMS / push to each recipient here.
+    return Number(aid)
+  })()
+}
 app.post('/api/alerts', auth, wrap((req, res) => {
   const b = req.body, kind = b.kind === 'missed_checkin' ? 'missed_checkin' : 'sos'
   const lat = b.lat == null ? null : num(b.lat, 'lat', -90, 90), lng = b.lng == null ? null : num(b.lng, 'lng', -180, 180)
-  const id = db.transaction(() => {
-    const aid = db.prepare('INSERT INTO alerts (user_id, kind, message, lat, lng, created_at) VALUES (?,?,?,?,?,?)').run(uid(req), kind, str(b.message, 'Message', 1, 160), lat, lng, now()).lastInsertRowid
-    const sel = db.prepare('SELECT name, phone FROM contacts WHERE user_id = ? AND selected = 1').all(uid(req)) as { name: string; phone: string }[]
-    sel.forEach(c => db.prepare('INSERT OR IGNORE INTO alert_recipients (alert_id, contact_name, contact_phone) VALUES (?,?,?)').run(aid, c.name, c.phone))
-    // TODO(production): send the real SMS / push to each recipient here.
-    return aid
-  })()
+  const jid = b.journeyId == null ? null : num(Number(b.journeyId), 'journeyId', 1, 1e15)
+  const id = raiseAlert(uid(req), kind, str(b.message, 'Message', 1, 400), lat, lng, jid)
+  if (id === null) { res.status(200).json({ duplicate: true }); return }
   res.status(201).json({ id: String(id) })
 }))
+
+// ---- Live location sharing -------------------------------------------------------------------------------------------
+// The app posts its position while "sharing" is on. Each contact gets a private link (?live=TOKEN) that shows the latest
+// position on a map without logging in. The link dies when sharing stops or after LIVE_HOURS; points are deleted then.
+const LIVE_HOURS = 8, LIVE_KEEP = 120
+const liveFor = (userId: number) => db.prepare('SELECT id, token, expires_at AS expiresAt FROM live_shares WHERE user_id = ? AND active = 1 AND expires_at > ? ORDER BY id DESC LIMIT 1').get(userId, now()) as { id: number; token: string; expiresAt: number } | undefined
+app.post('/api/live/start', auth, wrap((req, res) => {
+  const u = uid(req); let s = liveFor(u)
+  if (!s) {
+    const token = randomBytes(18).toString('hex'), t = now()
+    const id = Number(db.prepare('INSERT INTO live_shares (user_id, token, started_at, expires_at) VALUES (?,?,?,?)').run(u, token, t, t + LIVE_HOURS * 3600000).lastInsertRowid)
+    s = { id, token, expiresAt: t + LIVE_HOURS * 3600000 }
+  }
+  res.json({ token: s.token, expiresAt: s.expiresAt })
+}))
+app.post('/api/live/update', auth, wrap((req, res) => {
+  const s = liveFor(uid(req)); if (!s) { res.status(404).json({ error: 'Not sharing' }); return }
+  const lat = num(req.body.lat, 'lat', -90, 90), lng = num(req.body.lng, 'lng', -180, 180), acc = req.body.acc == null ? null : num(req.body.acc, 'acc', 0, 1e6)
+  db.transaction(() => {
+    db.prepare('INSERT INTO live_points (share_id, lat, lng, acc, at) VALUES (?,?,?,?,?)').run(s.id, lat, lng, acc, now())
+    db.prepare('DELETE FROM live_points WHERE share_id = ? AND id NOT IN (SELECT id FROM live_points WHERE share_id = ? ORDER BY id DESC LIMIT ?)').run(s.id, s.id, LIVE_KEEP)
+  })()
+  res.json({ ok: true })
+}))
+function endLive(userId: number) {
+  db.transaction(() => {
+    const ids = db.prepare('SELECT id FROM live_shares WHERE user_id = ? AND active = 1').all(userId) as { id: number }[]
+    ids.forEach(r => db.prepare('DELETE FROM live_points WHERE share_id = ?').run(r.id))
+    db.prepare('UPDATE live_shares SET active = 0, ended_at = ? WHERE user_id = ? AND active = 1').run(now(), userId)
+  })()
+}
+app.post('/api/live/stop', auth, wrap((req, res) => { endLive(uid(req)); res.json({ ok: true }) }))
+// Public: whoever holds the link. Shows the first name only; never the phone number or anything else.
+app.get('/api/live/:token', wrap((req, res) => {
+  const tk = String(req.params.token)
+  const s = /^[a-f0-9]{36}$/.test(tk) ? db.prepare('SELECT s.id, s.active, s.started_at AS startedAt, s.expires_at AS expiresAt, u.name FROM live_shares s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(tk) as { id: number; active: number; startedAt: number; expiresAt: number; name: string } | undefined : undefined
+  if (!s) { res.status(404).json({ error: 'This link is not valid.' }); return }
+  const live = s.active === 1 && s.expiresAt > now()
+  const pts = live ? db.prepare('SELECT lat, lng, acc, at FROM live_points WHERE share_id = ? ORDER BY id DESC LIMIT 40').all(s.id) as { lat: number; lng: number; acc: number | null; at: number }[] : []
+  res.set('Cache-Control', 'no-store')
+  res.json({ name: s.name.trim().split(/\s+/)[0], active: live, startedAt: s.startedAt, expiresAt: s.expiresAt, last: pts[0] ?? null, trail: pts.reverse() })
+}))
+export function expireLive(at = now()): number {
+  const rows = db.prepare('SELECT id FROM live_shares WHERE active = 1 AND expires_at <= ?').all(at) as { id: number }[]
+  rows.forEach(r => { db.prepare('DELETE FROM live_points WHERE share_id = ?').run(r.id); db.prepare('UPDATE live_shares SET active = 0, ended_at = ? WHERE id = ?').run(at, r.id) })
+  return rows.length
+}
+
+// Backstop for a closed or crashed app: if a journey is still open well after its deadline + grace period, the server
+// raises the missed-check-in alert itself. The extra margin lets a working app raise it first (and close the journey).
+export const SWEEP_MARGIN_MS = 60_000
+export function sweepOverdue(at = now()): number {
+  const rows = db.prepare(`SELECT j.id AS jid, j.user_id AS uid, s.message AS message FROM journeys j JOIN settings s ON s.user_id = j.user_id
+    WHERE j.outcome IS NULL AND j.deadline + s.grace * 60000 + ? < ?`).all(SWEEP_MARGIN_MS, at) as { jid: number; uid: number; message: string }[]
+  let n = 0
+  rows.forEach(r => { if (raiseAlert(r.uid, 'missed_checkin', r.message, null, null, r.jid) !== null) n++ })
+  return n
+}
+if (!process.env.NO_LISTEN) setInterval(() => { try { sweepOverdue(); expireLive() } catch (e) { console.error('overdue check failed', e) } }, 30_000).unref()
 app.get('/api/alerts', auth, wrap((req, res) => {
   const rows = db.prepare('SELECT id, kind, message, lat, lng, created_at FROM alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT 50').all(uid(req)) as { id: number }[]
   const rec = db.prepare('SELECT contact_name AS name, contact_phone AS phone FROM alert_recipients WHERE alert_id = ?')

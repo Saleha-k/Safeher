@@ -112,3 +112,24 @@ CREATE TABLE IF NOT EXISTS alert_recipients (        -- who was notified (name/p
   contact_phone  TEXT NOT NULL,
   PRIMARY KEY (alert_id, contact_phone)
 );
+
+-- Live location sharing: one active share per person. The token in the link is the only thing a contact needs.
+CREATE TABLE IF NOT EXISTS live_shares (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token       TEXT    NOT NULL UNIQUE,
+  active      INTEGER NOT NULL DEFAULT 1,
+  started_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  ended_at    INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_live_user ON live_shares(user_id, active);
+CREATE TABLE IF NOT EXISTS live_points (                -- the last few positions only; deleted when sharing stops or expires
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_id    INTEGER NOT NULL REFERENCES live_shares(id) ON DELETE CASCADE,
+  lat         REAL    NOT NULL CHECK (lat BETWEEN -90 AND 90),
+  lng         REAL    NOT NULL CHECK (lng BETWEEN -180 AND 180),
+  acc         REAL,
+  at          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_live_points ON live_points(share_id, id);

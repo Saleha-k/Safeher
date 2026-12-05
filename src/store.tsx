@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ApiError, api, getToken, serverAvailable, setExpiredHandler, setToken } from './api'
 import { Backend, getBackend, PlaceDoc, PlacesByUser, RatingsByUser, statePath } from './backend'
 
-export type Screen = 'signup' | 'login' | 'otp' | 'contactsetup' | 'home' | 'countdown' | 'sent' | 'map' | 'share' | 'sharing' | 'checkin' | 'duration' | 'journey' | 'extend' | 'arrived' | 'settings'
+export type Screen = 'signup' | 'login' | 'otp' | 'contactsetup' | 'home' | 'countdown' | 'sent' | 'map' | 'share' | 'sharing' | 'checkin' | 'duration' | 'journey' | 'extend' | 'arrived' | 'missed' | 'saved' | 'settings'
 export type Overlay = null | 'more' | 'about' | 'fakecall' | 'ringing' | 'connected' | 'rate' | 'rated'
 
 export interface Contact { id: string; name: string; phone: string; relation: string; selected: boolean }
@@ -20,11 +20,14 @@ export const DEFAULT_CENTER: LatLng = { lat: 31.5204, lng: 74.3587 }
 export const RELATIONS = ['Mother', 'Father', 'Sister', 'Brother', 'Friend', 'Partner', 'Colleague', 'Other']
 const MAIN: Screen[] = ['home', 'map', 'share', 'checkin']
 
+/** The private link a contact opens to follow a live location. */
+export const liveUrl = (token: string) => location.origin + location.pathname + '?live=' + token
+
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback } catch { return fallback }
 }
 function save(key: string, v: unknown) { try { localStorage.setItem(key, JSON.stringify(v)) } catch { /* storage unavailable */ } }
-function wipe() { try { ['account', 'onboarded', 'contacts2', 'settings2', 'lplaces', 'lratings', 'schedules', 'home'].forEach(k => localStorage.removeItem('sh.' + k)) } catch { /* ignore */ } }
+function wipe() { try { ['account', 'onboarded', 'contacts2', 'settings2', 'lplaces', 'lratings', 'schedules', 'home', 'live'].forEach(k => localStorage.removeItem('sh.' + k)) } catch { /* ignore */ } }
 
 export function nextOccurrence(h: number, m: number, days: number[], from = Date.now()) {
   for (let off = 0; off < 8; off++) {
@@ -83,11 +86,17 @@ function useAppState() {
   const [schedules, setSchedules] = useState<Schedule[]>(() => load('sh.schedules', []))
   const [home, setHome] = useState<LatLng | null>(() => load<LatLng | null>('sh.home', null))
   const [user, setUser] = useState<(LatLng & { acc: number }) | null>(null)
-  const [sharing, setSharing] = useState<{ active: boolean; ids: string[] }>({ active: false, ids: [] })
+  // Live sharing: the token in the link, kept so sharing survives a reload (the server drops it after 8 hours)
+  const savedLive = useRef(load<{ token: string; ids: string[] } | null>('sh.live', null)).current
+  const [sharing, setSharing] = useState<{ active: boolean; ids: string[] }>({ active: !!savedLive, ids: savedLive?.ids ?? [] })
+  const [liveToken, setLiveToken] = useState<string | null>(savedLive?.token ?? null)
+  const [liveStatus, setLiveStatus] = useState<'waiting' | 'ok' | 'blocked'>('waiting')
+  const lastSent = useRef(0)
   const [journey, setJourney] = useState<Journey | null>(null)
   const [pendingExtend, setPendingExtend] = useState(15)
   const [countdownStart, setCountdownStart] = useState(0)
   const [sentTo, setSentTo] = useState<string[]>([])
+  const [missed, setMissed] = useState<{ deadline: number; label: string } | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [selSpot, setSelSpot] = useState<string | null>(null)
   const [fake, setFake] = useState<FakeCall | null>(null)
@@ -260,7 +269,7 @@ function useAppState() {
     return 'That code is not right. Try again.'
   }, [otp, server, hydrate])
   const finishOnboarding = useCallback(() => { setOnboarded(true); if (server) api('PATCH', '/me', { onboarded: true }).catch(syncFail); go('home') }, [go, server, syncFail])
-  const logout = useCallback(() => { if (server) { api('POST', '/auth/logout').catch(() => undefined); setToken(null); setServerReady(false); setServerSpots([]) } if (backend) { backend.db.doc(statePath(backend.uid)).delete().catch(() => undefined) } wipe(); setAccount(null); setOnboarded(false); setContacts([]); setLocalPlaces({}); setLocalRatings({}); setSchedules([]); setHome(null); setJourney(null); setSharing({ active: false, ids: [] }); setOtp(null); go('signup') }, [go, backend, server])
+  const logout = useCallback(() => { setLiveToken(null); setSharing({ active: false, ids: [] }); if (server) { if (journeyId.current) { api('PATCH', '/journeys/' + journeyId.current, { outcome: 'cancelled' }).catch(() => undefined); journeyId.current = null }  api('POST', '/auth/logout').catch(() => undefined); setToken(null); setServerReady(false); setServerSpots([]) } if (backend) { backend.db.doc(statePath(backend.uid)).delete().catch(() => undefined) } wipe(); setAccount(null); setOnboarded(false); setContacts([]); setLocalPlaces({}); setLocalRatings({}); setSchedules([]); setHome(null); setJourney(null); setSharing({ active: false, ids: [] }); setOtp(null); go('signup') }, [go, backend, server])
 
   useEffect(() => {
     if (!server) return
@@ -269,18 +278,56 @@ function useAppState() {
   }, [server, go])
 
   const startSos = useCallback(() => { buzz(80); setCountdownStart(Date.now()); go('countdown') }, [buzz, go])
+  useEffect(() => { try { if (liveToken && sharing.active) localStorage.setItem('sh.live', JSON.stringify({ token: liveToken, ids: sharing.ids })); else localStorage.removeItem('sh.live') } catch { /* storage unavailable */ } }, [liveToken, sharing])
+  const startLive = useCallback(async (): Promise<string | null> => {
+    if (!server) return null
+    try { const r = await api<{ token: string }>('POST', '/live/start', {}); setLiveToken(r.token); return r.token } catch { return null }
+  }, [server])
+  const stopLive = useCallback(() => { setLiveToken(null); setLiveStatus('waiting'); if (server) api('POST', '/live/stop', {}).catch(() => undefined) }, [server])
+  const confirmSharing = useCallback(async (ids: string[]) => {
+    setSharing({ active: true, ids })
+    if (server) { const t = await startLive(); if (!t) setToast('Couldn\u2019t start live sharing. Check your connection.') }
+  }, [server, startLive])
+  const stopSharing = useCallback(() => { setSharing({ active: false, ids: [] }); stopLive() }, [stopLive])
+  // While a share is on, send the phone's position: at most every 8 seconds when it moves (the newest fix is never dropped),
+  // and again every 20 seconds when it doesn't, so a still phone does not look like a lost signal.
+  useEffect(() => {
+    if (!server || !liveToken || !navigator.geolocation) return
+    let pos: { lat: number; lng: number; acc: number } | null = null, trailing: number | undefined
+    const post = () => {
+      if (!pos) return
+      lastSent.current = Date.now()
+      api('POST', '/live/update', pos).catch(e => { if (e instanceof ApiError && e.status === 404) { setLiveToken(null); setSharing({ active: false, ids: [] }) } })
+    }
+    const id = navigator.geolocation.watchPosition(p => {
+      setLiveStatus('ok'); pos = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }
+      const wait = 8000 - (Date.now() - lastSent.current)
+      if (wait <= 0) post(); else if (trailing === undefined) trailing = window.setTimeout(() => { trailing = undefined; post() }, wait)
+    }, e => { if (e.code === 1) setLiveStatus('blocked') }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 })
+    const beat = window.setInterval(() => { if (pos && Date.now() - lastSent.current >= 20000) post() }, 5000)
+    return () => { navigator.geolocation.clearWatch(id); window.clearInterval(beat); window.clearTimeout(trailing) }
+  }, [server, liveToken])
   const fireAlert = useCallback((kind: 'sos' | 'missed_checkin' = 'sos') => {
-    setSentTo(selected.map(c => c.name)); buzz([200, 100, 200]); go('sent')
+    setSentTo(selected.map(c => c.name)); buzz([200, 100, 200]); go(kind === 'missed_checkin' ? 'missed' : 'sent')
     if (server) {
-      api('POST', '/alerts', { kind, message: settings.message, lat: settings.shareOnSos && user ? user.lat : null, lng: settings.shareOnSos && user ? user.lng : null }).catch(syncFail)
+      const jid = journeyId.current
+      void (async () => {
+        let message = settings.message
+        // the alert carries a live-location link, so the people who get it can follow you on a map
+        const t = (kind === 'sos' ? settings.shareOnSos : !!liveToken) ? (liveToken ?? await startLive()) : null
+        if (t) { message += ' Live location: ' + liveUrl(t); setSharing(sh => (sh.active ? sh : { active: true, ids: selected.map(c => c.id) })) }
+        api('POST', '/alerts', { kind, journeyId: kind === 'missed_checkin' && jid ? Number(jid) : undefined, message, lat: settings.shareOnSos && user ? user.lat : null, lng: settings.shareOnSos && user ? user.lng : null }).catch(syncFail)
+      })()
       if (kind === 'missed_checkin' && journeyId.current) { api('PATCH', '/journeys/' + journeyId.current, { outcome: 'missed' }).catch(() => undefined); journeyId.current = null }
     }
-  }, [selected, buzz, go, server, settings.message, settings.shareOnSos, user, syncFail])
+  }, [selected, buzz, go, server, settings.message, settings.shareOnSos, user, syncFail, liveToken, startLive])
   const startJourney = useCallback((deadline: number, label: string) => {
     const startedAt = Date.now(); setJourney({ startedAt, deadline, label }); go('journey')
     if (server) api<{ id: string }>('POST', '/journeys', { label, startedAt, deadline }).then(r => { journeyId.current = r.id }).catch(() => undefined)
   }, [go, server])
   const extendJourney = useCallback((minutes: number) => { setJourney(j => (j ? { ...j, deadline: j.deadline + minutes * 60000 } : j)); setToast(`Check-in extended by ${minutes} min`); go('journey') }, [go])
+  // leave a journey without arriving (cancelled, or turned into an SOS): tell the server so it does not raise a "missed" alert later
+  const closeJourney = useCallback((outcome: 'cancelled') => { setJourney(null); if (server && journeyId.current) { api('PATCH', '/journeys/' + journeyId.current, { outcome }).catch(() => undefined); journeyId.current = null } }, [server])
   const endJourney = useCallback(() => { setJourney(null); go('arrived'); if (server && journeyId.current) { api('PATCH', '/journeys/' + journeyId.current, { outcome: 'arrived' }).catch(() => undefined); journeyId.current = null } }, [go, server])
 
   const refreshContacts = useCallback(async () => { try { const me = await api<{ contacts: Contact[] }>('GET', '/me'); setContacts(me.contacts) } catch { /* keep local list */ } }, [])
@@ -331,8 +378,8 @@ function useAppState() {
   }
 
   return { account, setAccount, onboarded, screen, go, overlay, setOverlay, otp, requestOtp, resendOtp, verifyOtp, finishOnboarding, logout,
-    mode, login, contacts, selected, toggleContact, addContacts, removeContact, settings, setSettings, spots, clearMyRatings, online, schedules, setSchedules, home, setHome, user, setUser,
-    sharing, setSharing, journey, setJourney, pendingExtend, setPendingExtend, countdownStart, startSos, fireAlert, sentTo, startJourney, extendJourney, endJourney,
+    mode, server, login, contacts, selected, toggleContact, addContacts, removeContact, settings, setSettings, spots, clearMyRatings, online, schedules, setSchedules, home, setHome, user, setUser,
+    sharing, setSharing, liveToken, liveStatus, confirmSharing, stopSharing, journey, setJourney, pendingExtend, setPendingExtend, countdownStart, startSos, fireAlert, sentTo, startJourney, extendJourney, endJourney, closeJourney, missed, setMissed,
     draft, setDraft, saveRating, selSpot, setSelSpot, fake, setFake, toast, setToast, buzz, confirmBox, setConfirmBox, ask, offline }
 }
 

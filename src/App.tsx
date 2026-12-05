@@ -4,13 +4,13 @@ import { Signup, Login, Otp, ContactSetup } from './onboarding'
 import { SettingsScreen } from './settings'
 import { useEffect } from 'react'
 import { useNow } from './store'
-import { Arrived, CheckIn, Countdown, Duration, ExtendTimer, Home, JourneyScreen, Overlays, SafetyMap, Sent, SharingDetails, TrustedCircle } from './screens'
+import { Arrived, CheckIn, Countdown, Duration, ExtendTimer, Home, JourneyScreen, MissedArrival, Overlays, SafetyMap, Sent, SharingDetails, SharingSaved, TrustedCircle } from './screens'
 
 function Router() {
-  const { screen, toast, journey, settings, setJourney, fireAlert, confirmBox, setConfirmBox, offline } = useApp()
+  const { screen, toast, journey, settings, setJourney, fireAlert, setMissed, confirmBox, setConfirmBox, offline } = useApp()
   const now = useNow(!!journey, 1000)
-  useEffect(() => { if (journey && now > journey.deadline + settings.grace * 60000) { setJourney(null); fireAlert('missed_checkin') } }, [journey, now, settings.grace, setJourney, fireAlert])
-  const map = { home: Home, countdown: Countdown, sent: Sent, map: SafetyMap, share: TrustedCircle, sharing: SharingDetails, checkin: CheckIn, duration: Duration, journey: JourneyScreen, extend: ExtendTimer, arrived: Arrived, signup: Signup, login: Login, otp: Otp, contactsetup: ContactSetup, settings: SettingsScreen } as const
+  useEffect(() => { if (journey && now > journey.deadline + settings.grace * 60000) { setMissed({ deadline: journey.deadline, label: journey.label }); fireAlert('missed_checkin'); setJourney(null) } }, [journey, now, settings.grace, setJourney, setMissed, fireAlert])
+  const map = { home: Home, countdown: Countdown, sent: Sent, map: SafetyMap, share: TrustedCircle, sharing: SharingDetails, checkin: CheckIn, duration: Duration, journey: JourneyScreen, extend: ExtendTimer, arrived: Arrived, missed: MissedArrival, saved: SharingSaved, signup: Signup, login: Login, otp: Otp, contactsetup: ContactSetup, settings: SettingsScreen } as const
   const Screen = map[screen]
   return (
     <div className="relative h-full">
