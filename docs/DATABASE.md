@@ -14,6 +14,8 @@ erDiagram
   users ||--o{ journeys : "check-ins"
   users ||--o{ alerts : "raises"
   alerts ||--o{ alert_recipients : "notified"
+  users ||--o{ live_shares : "shares"
+  live_shares ||--o{ live_points : "positions"
   users ||--o{ ratings : "gives"
   places ||--o{ ratings : "receives"
   users ||--o{ places : "creates"
@@ -78,6 +80,19 @@ erDiagram
   alert_recipients { int alert_id PK
     text contact_phone PK
     text contact_name }
+  live_shares { int id PK
+    int user_id FK
+    text token UK
+    int active
+    int started_at
+    int expires_at
+    int ended_at }
+  live_points { int id PK
+    int share_id FK
+    real lat
+    real lng
+    real acc
+    int at }
 ```
 
 ## Tables
@@ -93,6 +108,7 @@ erDiagram
 | places | Map places created by any user | lat/lng range CHECKs |
 | ratings | One rating per user per place | PRIMARY KEY (place_id, user_id), stars 1 to 5 |
 | journeys | Check-in history | outcome: arrived / missed / cancelled |
+| live_shares + live_points | Live location sharing | Private token per share; expires after 8 hours; points deleted when sharing stops or expires |
 | alerts + alert_recipients | SOS and missed check-in history | Recipient name/phone copied so history survives contact edits |
 
 All personal tables use `ON DELETE CASCADE` from `users`, so deleting an account (`DELETE /api/me`) removes its data. Ratings from deleted users disappear and places left with no ratings are tidied away.
